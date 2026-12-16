@@ -24,9 +24,8 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import sys
-import urllib.error
-import urllib.request
 
 SERVER = os.environ.get("WAYBAR_TOPICS_URL", "http://127.0.0.1:8770")
 TIMEOUT = 1.0
@@ -85,17 +84,33 @@ def main() -> int:
         return 0
 
     body = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        f"{SERVER.rstrip('/')}/cc/event",
-        data=body,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        urllib.request.urlopen(req, timeout=TIMEOUT).read()
-    except (urllib.error.URLError, OSError, TimeoutError):
-        pass
+    _post(f"{SERVER.rstrip('/')}/cc/event", body)
     return 0
+
+
+def _post(url: str, body: bytes) -> None:
+    """POST body to an http:// URL over a raw socket.
+
+    urllib.request costs ~70 ms of CPU to import, which is most of this script's
+    runtime and runs on every hook event of every session. A raw socket keeps one
+    invocation near 20 ms. Failures are swallowed on purpose.
+    """
+    try:
+        rest = url.split("://", 1)[1]
+        hostport, _, path = rest.partition("/")
+        host, _, port = hostport.partition(":")
+        request = (
+            f"POST /{path} HTTP/1.1\r\nHost: {hostport}\r\n"
+            f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n"
+            "Connection: close\r\n\r\n"
+        ).encode("ascii") + body
+        with socket.create_connection((host, int(port or 80)), timeout=TIMEOUT) as s:
+            s.sendall(request)
+            s.settimeout(TIMEOUT)
+            while s.recv(4096):
+                pass
+    except (OSError, ValueError, IndexError):
+        pass
 
 
 if __name__ == "__main__":
